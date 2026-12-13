@@ -1,0 +1,6 @@
+https://github.com/myanb7001-dot/zzu-p2-q09-template-layout-adaptation
+
+赛题：学术 PPT 模板与格式适配
+Challenge ID：ppt-710fbc72
+
+本仓库即该 Skill 的根目录，公开可访问，无需登录。
