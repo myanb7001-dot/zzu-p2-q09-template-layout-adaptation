@@ -14,11 +14,16 @@ def build(ctx, result):
     out_dir = Path(ctx["out_dir"]); ctx["deck_preference"] = "template"
     brief = S.brief_from(ctx["case"], ctx["task"], result)
     roles = S.deck_roles(ctx["materials"], ctx["case"], ctx["task"], "template")
-    template = roles["template"]; starting = roles["starting_deck"]; base = starting or template
+    template = roles["template"]; starting = roles["starting_deck"]
+    # Q9 is template adaptation: a real independent template is always the package base.
+    base = template or starting
     inspection = X.inspect_template(base) if base else {"usable": False, "note": "no template/starting deck supplied"}
     if not base:
         result["uncertainty"].append("no usable input template/starting deck; minimal OOXML fallback will be labelled and inheritance remains unverified")
-    pool = S.sentences_from(ctx["materials"])
+    include_decks = {str(starting.resolve())} if starting else set()
+    pool = S.sentences_from(ctx["materials"], include_decks=include_decks)
+    if starting and template and starting != template:
+        result["changes"].append("independent template selected as package base; starting deck retained only as a source-grounded content input")
     if not pool:
         result["uncertainty"].append("no source claims; scientific template content not asserted")
     kept, dropped = S.select(pool, brief["slide_count"] - 2)
@@ -47,6 +52,9 @@ def build(ctx, result):
               "actual_slide_count": deck["evidence"]["pptx_check"]["slides"], "requested_slide_count": brief["slide_count"],
               "notes_count": deck["evidence"]["pptx_check"].get("notes", 0),
               "layout_audit": actual_layout, "input_images": images,
+              "layout_selection": deck["template_info"].get("details", []),
+              "content_source_decks": [str(starting)] if starting else [],
+              "display_shortened_slides": [i for i, s in enumerate(slides, start=1) if s.get("display_shortened")],
               "visual_bindings": [{"page": i, "file": s.get("image", ""), "kind": s.get("image_kind", ""),
                                    "source": s.get("image_source", "")} for i, s in enumerate(slides, start=1) if s.get("image")],
               "figure_number_check": {"source_references": sorted(source_refs), "slide_references": sorted(set(used_refs)),
@@ -59,10 +67,14 @@ def build(ctx, result):
     result["changes"].append("edited actual input package; compared masters/layouts/theme/original media and verified every slide layout relation")
     protected_ok = bool(base) and not preservation.get("missing") and not preservation.get("changed")
     result["self_check"].update({"template_or_starting_deck_usable": inspection["usable"], "input_template_used": bool(template and base == template),
-                                 "starting_deck_used": bool(starting), "masters": inspection.get("masters", 0), "layouts": inspection.get("layouts", 0),
+                                 "starting_deck_used": bool(starting and base == starting),
+                                 "starting_deck_used_as_content_source": bool(starting),
+                                 "masters": inspection.get("masters", 0), "layouts": inspection.get("layouts", 0),
                                  "themes": inspection.get("themes", 0), "protected_parts_preserved": protected_ok,
                                  "batch_coverage": checks["batch_slides_filled"], "unsupported_slide_references": unsupported,
-                                 "over_capacity_slides": actual_layout["overflow_slides"]})
+                                 "over_capacity_slides": actual_layout["overflow_slides"],
+                                 "below_16pt_slides": actual_layout.get("below_16pt_slides", []),
+                                 "layout_selection_recorded": len(deck["template_info"].get("details", [])) == len(slides)})
     if unsupported or not protected_ok or not pool:
         result["self_check"]["ok"] = False
     if template and base != template:

@@ -87,21 +87,23 @@ def _kind(text: str) -> str:
     return next((k for k, words in KEYWORDS.items() if any(w.lower() in low for w in words)), "other")
 
 
-def sentences_from(materials: list[dict], exclude: set[str] | None = None) -> list[dict]:
-    """Extract verbatim statements with page + character locators; PPT templates are excluded."""
+def sentences_from(materials: list[dict], exclude: set[str] | None = None,
+                   include_decks: set[str] | None = None) -> list[dict]:
+    """Extract verbatim statements; only an explicit starting deck may be a PPT source."""
     exclude = exclude or set(); out = []
+    include_resolved = {str(Path(p).resolve()).lower() for p in (include_decks or set())}
     for m in materials:
-        path = str(m.get("path", ""))
-        if path in exclude or Path(path).suffix.lower() in {".pptx", ".ppt"}:
+        path = str(m.get("path", "")); resolved = str(Path(path).resolve()).lower()
+        if path in exclude or (Path(path).suffix.lower() in {".pptx", ".ppt"} and resolved not in include_resolved):
             continue
         if m.get("status") != "ok" or not m.get("text", "").strip():
             continue
-        text = m["text"]; page = None; sha = C.sha256_file(Path(path))
+        text = m["text"]; page = None; location_kind = "page"; sha = C.sha256_file(Path(path))
         for lm in re.finditer(r"[^\n]*(?:\n|$)", text):
             raw = lm.group(0); line = raw.strip()
-            pm = re.fullmatch(r"\[\[PAGE\s+(\d+)\]\]", line)
+            pm = re.fullmatch(r"\[\[(PAGE|SLIDE)\s+(\d+)\]\]", line)
             if pm:
-                page = int(pm.group(1)); continue
+                location_kind = pm.group(1).lower(); page = int(pm.group(2)); continue
             if not line:
                 continue
             # Keep decimals and abbreviations intact; split only unambiguous terminators.
@@ -116,7 +118,7 @@ def sentences_from(materials: list[dict], exclude: set[str] | None = None) -> li
                     continue
                 refs = _refs(sent)
                 out.append({"text": sent, "source": path, "start": start, "page": page,
-                            "locator": ("page:%s;" % page if page else "") + "char:%d" % start,
+                            "locator": (("%s:%s;" % (location_kind, page)) if page else "") + "char:%d" % start,
                             "quote": text[start:start + len(sent)], "refs": refs,
                             "citation": "; ".join(r["label"] for r in refs), "kind": _kind(sent), "sha": sha})
     return out
@@ -192,9 +194,11 @@ def plan(sentences: list[dict], n_slides: int, title: str = "Academic talk") -> 
 def outline(slides: list[dict]) -> str:
     lines = ["# Source-grounded deck outline", ""]
     for i, s in enumerate(slides, start=1):
-        lines.append("## Page %d — %s" % (i, s["title"]))
+        lines.append("## Page %d — %s" % (i, s.get("display_title", s["title"])))
         lines.append("- Role: " + s.get("role", ""))
-        lines.extend("- " + b for b in s.get("bullets", []))
+        lines.extend("- " + b for b in s.get("display_bullets", s.get("bullets", [])))
+        if s.get("display_shortened"):
+            lines.append("- Display shortened for layout at >=16 pt; full source quote remains in Evidence below.")
         if s.get("source_label"):
             lines.append("- Source: " + s["source_label"])
         if s.get("image_kind"):
@@ -313,16 +317,18 @@ def write_deck(ctx, result, slides: list[dict], stem: str, use_template: bool = 
     out_dir = Path(ctx["out_dir"]); out_dir.mkdir(parents=True, exist_ok=True)
     prefer = ctx.get("deck_preference", "template")
     roles = deck_roles(ctx["materials"], ctx["case"], ctx["task"], prefer) if use_template else {"template": None, "starting_deck": None, "all": []}
-    base = roles["starting_deck"] or roles["template"]
+    # A separate real template has precedence; the starting deck is a content source.
+    base = roles["template"] or roles["starting_deck"]
     if roles["starting_deck"] and roles["template"] and roles["starting_deck"] != roles["template"]:
-        result["uncertainty"].append("both starting deck and separate template supplied; edited starting deck, did not claim a cross-deck theme merge")
+        result["changes"].append("both starting deck and independent template supplied: used template as base and starting deck as content source; no cross-package master merge claimed")
     target = out_dir / (stem + ".pptx")
     if base:
         info = X.adapt_template(base, slides, target)
         result["changes"].append("edited real input %s; output sha256 differs and protected template parts were compared" % base.name)
         if info["warning"]:
             result["uncertainty"].append(info["warning"])
-        mode = "starting_deck_edit" if roles["starting_deck"] else "template_adaptation"
+        mode = ("template_adaptation_with_starting_content" if roles["template"] and roles["starting_deck"]
+                else "template_adaptation" if roles["template"] else "starting_deck_edit")
     else:
         X.generate_minimal(slides, target)
         info = {"filled_slides": len(slides), "requested": len(slides), "warning": "no usable input deck/template"}
@@ -338,6 +344,7 @@ def write_deck(ctx, result, slides: list[dict], stem: str, use_template: bool = 
     if not previews:
         result["uncertainty"].append("no real PDF/PNG preview produced; renderer unavailable or failed. Markdown is not a rendered preview")
     evidence = {"slides": slides, "deck_roles": {k: str(v) if isinstance(v, Path) else [str(x) for x in v] if isinstance(v, list) else v for k, v in roles.items()},
+                "content_source_decks": [str(roles["starting_deck"])] if roles["starting_deck"] else [],
                 "base_mode": mode, "template_inspection": X.inspect_template(base) if base else None,
                 "adaptation": info, "pptx_check": check, "layout": layout, "render": render, "previews": previews}
     C.write_json(out_dir / "evidence_map.json", evidence); C.write_json(out_dir / "layout_checks.json", layout)
